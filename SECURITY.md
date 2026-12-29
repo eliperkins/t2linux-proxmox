@@ -2,6 +2,9 @@
 
 Please do not open a public issue for a security problem.
 
-Report it privately here: https://github.com/antiremy/t2linux-proxmox/security/advisories/new
+Report it privately here: https://github.com/eliperkins/t2linux-proxmox/security/advisories/new
 
-Packages are signed with the key in `KEY.asc`. If you think that key is compromised, report it the same way.
+There is no long-lived signing key. Each package is signed during the build with a
+short-lived certificate tied to the workflow's OIDC identity. `install-kernel.sh`
+checks that a package was built by `build.yml`, from the `main` branch, at the tagged
+commit, before it installs anything.

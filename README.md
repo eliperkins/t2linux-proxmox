@@ -1,7 +1,8 @@
 # Proxmox kernel for T2 Macs
 
 Builds the Proxmox VE 9 kernel with the [t2linux](https://wiki.t2linux.org/) patches.
-Made for a late 2018 Mac mini (Macmini8,1).
+A fork of [antiremy/t2linux-proxmox](https://github.com/antiremy/t2linux-proxmox), which was made for a
+late 2018 Mac mini (Macmini8,1). Its patches have also been tested on MacBookPro15,3.
 
 The result is a Proxmox kernel named `7.0.14-30-pve-t2`.
 It adds T2 support: the `apple-bce` driver (audio, internal USB), fan control
@@ -16,25 +17,26 @@ patch that turns on Bluetooth for the 2019 Mac Pro.
 | `config-t2.opts` | Kernel options turned on for T2 hardware |
 | `patches/` | Fixed copies of t2linux patches. A file here replaces the t2linux file with the same name |
 | `build.sh` | Fetches sources, adds patches, builds `.deb` files into `out/` |
-| `docker-build.sh` | Runs `build.sh` in a Debian trixie container |
-| `.github/workflows/build.yml` | Builds on GitHub Actions, makes a release, updates the apt repo |
+| `Dockerfile` | The Debian trixie build image, pinned by digest |
+| `docker-build.sh` | Runs `build.sh` in that image |
+| `install-kernel.sh` | Verifies a release, then installs it on a Proxmox server |
+| `.github/workflows/build.yml` | Builds, signs and publishes a candidate release |
 | `.github/workflows/keep-ccache.yml` | Touches the build's ccache twice a week so GitHub does not delete it |
 | `check-upstream.sh` | Moves `config.env` to the newest Proxmox kernel release |
-| `.github/workflows/check-upstream.yml` | Runs `check-upstream.sh` daily and starts a build when needed |
-| `publish-apt.sh` | Adds a build to the apt repo on the `apt` GitHub release |
-| `meta/` | The `proxmox-kernel-t2` package, which always points at the newest kernel |
-| `KEY.asc` | Public key that signs the apt repo |
+| `.github/workflows/check-upstream.yml` | Runs `check-upstream.sh` daily and proposes updates |
 
 ## How updates flow
 
 1. Every day, "Check upstream" looks for a new release commit in the Proxmox kernel repo.
-2. If there is one, it updates `config.env`, commits, and starts "Build kernel".
-3. The build makes a GitHub release and adds the kernel to the apt repo.
-4. On the Mac mini, `apt upgrade` (or the Proxmox web UI) installs it.
+2. If there is one, it pushes an `upstream/<version>` branch, starts a test build and opens an issue.
+3. You review the change and merge it. Nothing merges by itself.
+4. The build on `main` is signed and published as a prerelease: a candidate.
+5. `install-kernel.sh install` verifies it and uses it for the next start only.
+6. After a good start, `install-kernel.sh promote` makes it the default and marks the release stable.
 
 If Proxmox moves to a new Linux version (like 7.0 to 7.1), the check opens an
 issue instead. The t2linux patches must be picked by hand for that.
-If a patch stops applying, the build fails and GitHub emails you.
+If a build fails, the workflow opens an issue.
 
 ## Build
 
@@ -94,40 +96,40 @@ A full build runs this check first, so a broken patch fails early.
 
 ## Install the T2 kernel
 
-Add the apt repo and install `proxmox-kernel-t2`:
+Run this on your own computer, with [`gh`](https://cli.github.com/) logged in and root SSH access to the server:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/antiremy/t2linux-proxmox/main/KEY.asc \
-  -o /usr/share/keyrings/t2linux-proxmox.asc
-cat > /etc/apt/sources.list.d/t2linux-proxmox.sources <<'EOF'
-Types: deb
-URIs: https://github.com/antiremy/t2linux-proxmox/releases/download/apt/
-Suites: ./
-Signed-By: /usr/share/keyrings/t2linux-proxmox.asc
-EOF
-apt update
-apt install proxmox-kernel-t2
+./install-kernel.sh install root@<server>    # newest release, for the next start only
+# restart the server and check it, then:
+./install-kernel.sh promote root@<server>
 ```
 
-`proxmox-kernel-t2` pulls in the newest T2 kernel and its headers. It also
-pins that kernel as the boot default, so a newer stock Proxmox kernel does not
-take over. Each update moves the pin to the new T2 kernel.
-The repo keeps the 3 newest kernels.
+If the new kernel hangs, turn the machine off and on, then pick another kernel under "Advanced options" in the
+boot menu. Proxmox only clears the one-time choice after a successful start, so it would otherwise try the same
+kernel again.
+Use `SSH_OPTS="-i ~/.ssh/key"` for extra ssh options.
 
-**Without the apt repo:** download the kernel and headers `.deb` files from a
-GitHub release, then:
+### How packages are signed
+
+There is no signing key to store or leak. The build job runs third-party code, so it gets no secrets and
+no write access. A separate job signs the packages using GitHub's OIDC identity and a short-lived
+[Sigstore](https://www.sigstore.dev/) certificate. The installer accepts a package only if it was built by
+`build.yml`, from `main`, at the tagged commit, on a GitHub-hosted runner.
+
+To check a downloaded package yourself:
 
 ```sh
-apt install ./proxmox-kernel-7.0.14-30-pve-t2_*.deb ./proxmox-headers-7.0.14-30-pve-t2_*.deb
-proxmox-boot-tool kernel pin 7.0.14-30-pve-t2
+gh attestation verify <file>.deb --repo eliperkins/t2linux-proxmox \
+  --signer-workflow eliperkins/t2linux-proxmox/.github/workflows/build.yml \
+  --source-ref refs/heads/main
 ```
 
-Only install those two. Skip `proxmox-kernel-7.0_*`, `proxmox-headers-7.0_*`
-and `linux-tools-*`. Those share names with the stock Proxmox packages.
+This proves where a package was built. It does not prove that the patches are free of bugs.
 
 ### Kernel command line
 
-t2linux asks for `intel_iommu=on iommu=pt pcie_ports=compat`.
+t2linux asks for `intel_iommu=on iommu=pt pcie_ports=compat`. The MacBookPro15,3 starts and runs without
+them. `pcie_ports=compat` turns off PCIe hotplug, which Thunderbolt docks may need.
 
 - **GRUB** (ext4 or LVM install): add them to `GRUB_CMDLINE_LINUX_DEFAULT`
   in `/etc/default/grub`, then run `update-grub`.
@@ -162,7 +164,7 @@ Most servers use Ethernet, so this is optional.
 
 ## Update by hand
 
-Most updates are automatic. Do this for a new Linux version, or to rebuild.
+New Proxmox kernels are proposed automatically. Do this for a new Linux version, or to rebuild.
 
 1. Find the new commit in the [Proxmox kernel repo](https://git.proxmox.com/?p=pve-kernel.git).
 2. Set `PVE_KERNEL_REF` and `PVE_KERNEL_VERSION` in `config.env`, and set `T2_REL=1`.
@@ -179,24 +181,13 @@ Most updates are automatic. Do this for a new Linux version, or to rebuild.
 ## Remove
 
 ```sh
-apt remove proxmox-kernel-t2    # also unpins the kernel
+proxmox-boot-tool kernel unpin
 apt remove 'proxmox-kernel-*-pve-t2' 'proxmox-headers-*-pve-t2'
-```
-
-## Set up the apt signing key (once, for the repo owner)
-
-```sh
-export GNUPGHOME=$(mktemp -d)
-gpg --batch --passphrase '' --quick-gen-key "t2linux-proxmox apt repo" ed25519 sign never
-gpg --armor --export > KEY.asc
-gpg --armor --export-secret-keys | gh secret set APT_SIGNING_KEY
-gpg --armor --export-secret-keys > ~/t2linux-proxmox-apt-key.asc   # keep this somewhere safe
-rm -rf "$GNUPGHOME"
-git add KEY.asc && git commit -m "Add apt signing key" && git push
 ```
 
 ## Credits
 
+- [antiremy/t2linux-proxmox](https://github.com/antiremy/t2linux-proxmox), the project this is forked from
 - [t2linux](https://github.com/t2linux/linux-t2-patches) for the patches
 - [Proxmox](https://git.proxmox.com/?p=pve-kernel.git) for the kernel packaging
 - [AdityaGarg8/pve-edge-kernel-t2](https://github.com/AdityaGarg8/pve-edge-kernel-t2), which showed the way

@@ -1,21 +1,32 @@
 name: Check upstream
 
+# Proposes new Proxmox kernels. Never merges: it pushes a branch, starts a test
+# build there and opens an issue with a link for creating the pull request.
 on:
   schedule:
     - cron: "17 5 * * *"
   workflow_dispatch:
 
-permissions:
-  contents: write
-  actions: write
-  issues: write
-  pull-requests: write
+permissions: {}
+
+concurrency:
+  group: check-upstream
+  cancel-in-progress: false
 
 jobs:
   check:
+    name: Check
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # push the update branch
+      actions: write # start the test build
+      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Look for a new Proxmox kernel
         id: check
@@ -24,27 +35,40 @@ jobs:
           ./check-upstream.sh | tee check.log
           echo "code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
 
-      - name: Merge update and start build
+      - name: Propose the update
         if: steps.check.outputs.code == '10'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           VERSION: ${{ steps.check.outputs.version }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || { echo "::error::Unexpected version"; exit 1; }
           branch="upstream/$VERSION"
           title="Update to Proxmox kernel $VERSION"
+          gh auth setup-git
+          if git ls-remote --exit-code origin "refs/heads/$branch" >/dev/null; then
+            echo "$branch was already proposed."
+            exit 0
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$branch"
-          git commit -am "$title"
-          git push --force origin "$branch"
-          gh pr create --base main --head "$branch" --title "$title" --body "$(cat check.log)" || true
-          gh pr merge "$branch" --squash --delete-branch
-          gh workflow run build.yml --ref main
+          git commit -m "$title" config.env
+          git push origin "$branch"
+          gh workflow run build.yml --ref "$branch"
+          gh issue create --title "$title" --body "$(cat check.log)
+
+          A test build of \`$branch\` has started. When it passes, review the change and open the pull request:
+          $REPO_URL/compare/main...$branch?expand=1
+
+          Merging builds, signs and publishes a candidate."
 
       - name: Open an issue for a new Linux version
         if: steps.check.outputs.code == '20'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           title="Proxmox kernel moved to a new Linux version"
           open=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq length)
