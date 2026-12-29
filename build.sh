@@ -18,7 +18,7 @@ install_deps() {
 	apt-get install -y --no-install-recommends \
 		asciidoc-base automake autoconf bc bindgen bison build-essential ca-certificates \
 		ccache cpio debhelper dh-python dwarves file flex gawk git kmod libdw-dev libelf-dev \
-		libiberty-dev libnuma-dev libslang2-dev libssl-dev libtool lintian lz4 patch \
+		libiberty-dev libnuma-dev libslang2-dev libssl-dev libtool lintian lz4 patch pkgconf \
 		python3-dev python3-minimal rsync rustc rust-src rustfmt rust-clippy \
 		sphinx-common xmlto zlib1g-dev zstd
 }
@@ -91,7 +91,12 @@ compile_check() {
 	cat "$opts/config-common.opts" "$opts/config-amd64.opts" | xargs scripts/config
 	make olddefconfig
 	make -j"$(nproc)" prepare modules_prepare
-	t2_dirs | xargs make -j"$(nproc)"
+	# One folder per make: asking for a folder and its parent at once makes two
+	# sub-makes race over the same files
+	local dir
+	for dir in $(t2_dirs); do
+		make -j"$(nproc)" "$dir"
+	done
 	echo "T2 code compiles."
 }
 
