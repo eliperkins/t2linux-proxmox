@@ -5,7 +5,7 @@ name: Build kernel
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, harden-builds] # harden-builds is temporary: remove before merging
     paths:
       - config.env
       - config-t2.opts
